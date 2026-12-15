@@ -139,6 +139,13 @@ ok(r3.returncode == 2, "missing picture refused before touching Flow")
 import flowbench.cli as CLI
 ok("never tries to get past" in CLI.stop_note("captcha"), "stop note says it will not get past checks")
 ok("AI credits" in CLI.stop_note("ai-credits-used"), "stop note for the AI pool")
+# batch lines carry model, size and reference pictures
+items = F.parse_batch("count=2 model=nb3 size=1k ref=a.png,b.png | a red kite\nplain line\n")
+ok(items[0]["ref"] == ["a.png", "b.png"] and items[0]["model"] == "nb3" and items[0]["size"] == "1k", "batch options with refs")
+ok(items[1]["ref"] == [] and items[1]["model"] is None and items[1]["prompt"] == "plain line", "batch line without options")
+r4 = subprocess.run([sys.executable, str(cmd), "make", "x", "--ref", str(tmp / "nope.png")], capture_output=True, text=True)
+ok(r4.returncode == 2, "missing reference refused before touching Flow")
 
 print("PASS" if not fails else "FAIL:\n- " + "\n- ".join(fails))
 sys.exit(1 if fails else 0)
+

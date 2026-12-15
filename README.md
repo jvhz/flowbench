@@ -30,7 +30,7 @@ passwords or codes. Your sign-in stays inside that profile folder on your machin
 
 ## Commands
     flowbench status
-    flowbench make "a paper boat on a puddle" --job boats --count 4 --ratio 16:9 [--model nb3|nb2.1|nb2lite] [--size 1k|2k] [--ref picture.jpg] [--out folder]
+    flowbench make "a paper boat on a puddle" --job boats --count 4 --ratio 16:9 [--model nb3|nb2.1|nb2lite] [--size 1k|2k] [--ref a.jpg[,b.jpg]] [--out folder]
     flowbench batch prompts.txt --job boats
     flowbench layers picture.jpg --job boats
     flowbench svg logo.png --job boats
@@ -42,7 +42,13 @@ A prompts file has one prompt a line. Options go before a `|`:
 
     # lines starting with # are skipped
     count=2 ratio=1:1 | flat logo of a smiling sun over three waves
+    count=1 model=nb3 size=1k ref=hero.jpg,hero-side.jpg | the same character reading under a lamp
     a paper boat on a puddle after rain
+
+Reference pictures (`--ref`, or `ref=` in a prompts file; paths relative to the prompts file) are uploaded through
+Flow's own picker and put on the prompt as ingredients, one after another. Their upload tiles are never taken for
+results. An edit ("change the box to teal", "remove the person on the right") is a make with the picture as `--ref`;
+Flow then returns one picture even if more are asked, and flowbench finishes as soon as Flow has stopped working.
 
 Each job gets its own Flow project (made the first time, named after the job). Results are saved as
 `<job>_<prompt-words>_NN.<ext>` with `<same name>.json` beside each: prompt, model, settings, time taken,

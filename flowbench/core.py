@@ -197,13 +197,20 @@ def parse_batch(text):
         line = line.strip()
         if not line or line.startswith("#"):
             continue
-        ratio = count = None
+        ratio = count = model = size = None
+        refs = []
         if "|" in line:
             opts, line = line.split("|", 1)
             for o in opts.split():
                 k, _, v = o.partition("=")
                 if k == "ratio" and v:
                     ratio = v
+                elif k == "model" and v:
+                    model = v
+                elif k == "size" and v:
+                    size = v
+                elif k == "ref" and v:
+                    refs += [x for x in v.split(",") if x]
                 elif k == "count":
                     try:
                         count = max(1, min(4, int(v)))
@@ -211,7 +218,7 @@ def parse_batch(text):
                         pass
             line = line.strip()
         if line:
-            out.append({"prompt": line, "ratio": ratio, "count": count})
+            out.append({"prompt": line, "ratio": ratio, "count": count, "model": model, "size": size, "ref": refs})
     return out
 
 

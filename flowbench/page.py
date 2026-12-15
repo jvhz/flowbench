@@ -224,7 +224,10 @@ def choose_files(tab, paths, opener, wait=15):
         end = time.time() + wait
         tab.sock.settimeout(wait)
         while time.time() < end:
-            m = json.loads(tab._recv())
+            try:
+                m = json.loads(tab._recv())
+            except (TimeoutError, OSError):  # socket.timeout: nothing came in the wait
+                break
             if m.get("method") == "Page.fileChooserOpened":
                 tab.call("DOM.setFileInputFiles", {"files": [str(Path(p).resolve()) for p in paths],
                                                     "backendNodeId": m["params"]["backendNodeId"]})
@@ -306,8 +309,8 @@ def set_image_defaults(tab, count=None, ratio=None, model=None, size=None):
         click(tab, MODELS.get(model.lower(), model), contains=True, sel=CLICKABLE + ",label,div")
     if count:
         click(tab, f"x{int(count)}")
-    if size:
-        click(tab, str(size).lower())
+    if size:  # some models (Nano Banana 2.1) have no resolution choice: then Flow's own size is used
+        click(tab, str(size).lower(), need=False, wait=3)
     if ratio:
         click(tab, "aspect ratio:", contains=True)
         time.sleep(0.8)
@@ -322,8 +325,15 @@ def set_image_defaults(tab, count=None, ratio=None, model=None, size=None):
 TILES = "[...document.querySelectorAll('img')].filter(i => (i.alt||'').startsWith('Tile') && i.naturalWidth > 100).map(i => i.src)"
 
 
-def tile_srcs(tab):
-    return list(dict.fromkeys(tab.eval(TILES) or []))
+# a made picture's tile has "Reuse prompt"; an uploaded reference's tile does not
+RESULT_TILES = """[...document.querySelectorAll('img')].filter(i => (i.alt||'').startsWith('Tile') && i.naturalWidth > 100)
+    .filter(i => {let e = i; while (e && e.querySelectorAll('[aria-label="More options"]').length < 1) e = e.parentElement;
+        return !e || !!e.querySelector('[aria-label="Reuse prompt"]')}).map(i => i.src)"""
+
+
+def tile_srcs(tab, results_only=False):
+    """Picture addresses of the tiles, without the size part (=s512, =s1600), so one picture is one entry."""
+    return list(dict.fromkeys(s.split("=")[0] for s in (tab.eval(RESULT_TILES if results_only else TILES) or [])))
 
 
 def busy(tab):
@@ -342,7 +352,9 @@ def last_agent_reply(tab, sent=""):
 
 def download_original(tab, src, dest_dir):
     """Open one tile, pick Download media > Original size, catch the file through Chrome's own download setting."""
-    b = tab.eval("""(() => {const i = [...document.querySelectorAll('img')].find(i => i.src === %s && (i.alt||'').startsWith('Tile'));
+    # Flow can swap a tile's picture address for another size (=s512 / =s1600) after a reload: match the picture, not the size
+    b = tab.eval("""(() => {const base = s => s.split('=')[0]; const want = base(%s);
+        const i = [...document.querySelectorAll('img')].find(i => base(i.src) === want && (i.alt||'').startsWith('Tile'));
         if (!i) return null; i.scrollIntoView({block: 'center'}); const r = i.getBoundingClientRect();
         return {x: r.x + r.width / 2, y: r.y + r.height / 2}})()""" % json.dumps(src))
     if not b:
@@ -350,7 +362,7 @@ def download_original(tab, src, dest_dir):
     back = tab.eval("location.href")
     mouse_click(tab, b["x"], b["y"])
     wait_until(lambda: "/edit/" in (tab.eval("location.href") or ""), 15, 0.5)
-    tmp = Path(dest_dir) / ".incoming" / f"{int(time.time() * 1000)}"
+    tmp = Path(dest_dir).resolve() / ".incoming" / f"{int(time.time() * 1000)}"  # Chrome needs a full path
     tmp.mkdir(parents=True, exist_ok=True)  # a fresh empty folder per download: no stale file can be taken
     br = browser()
     try:
@@ -400,6 +412,77 @@ def save_file(src_file, folder, job, prompt, meta):
     return p
 
 
+# ---------------------------------------------------------------- reference pictures
+INGREDIENTS = "[...document.querySelectorAll('img')].filter(i => i.alt === 'Ingredient image').length"
+
+
+def attach_refs(tab, refs, log=print):
+    """Put reference pictures on the prompt as ingredients: + opens Flow's asset picker, Upload media takes our
+    file, one click on the new upload adds it to the prompt and closes the picker."""
+    for r in refs:
+        if not Path(r).is_file():
+            raise Broken(f"No reference picture at {r}")
+    for r in refs:
+        had = tab.eval(INGREDIENTS) or 0
+        # upload under a name used once, so the new row is never mixed up with an earlier upload of the same file
+        src = Path(r)
+        name = f"{src.stem[:40]}-ref{int(time.time() * 1000) % 10**8}{src.suffix.lower()}"
+        tmpdir = C.cpath("state_dir") / "refs"
+        tmpdir.mkdir(parents=True, exist_ok=True)
+        up = tmpdir / name
+        shutil.copyfile(src, up)
+        picker = "!!document.querySelector('input[aria-label=\"Search assets\"]')"
+        for attempt in range(2):  # the file dialog now and then does not open: close the picker and try once more
+            opened = False
+            for _ in range(3):  # the first click on + sometimes only shows its tooltip
+                if tab.eval(picker):
+                    opened = True
+                    break
+                click(tab, "Add ingredients to the prompt box", wait=5, mouse=True)
+                if wait_until(lambda: tab.eval(picker), 4, 0.5):
+                    opened = True
+                    break
+            if not opened:
+                up.unlink(missing_ok=True)
+                raise Broken("The ingredient picker did not open")
+            time.sleep(1)
+            try:
+                choose_files(tab, [up], lambda: click(tab, "Upload media", contains=True, mouse=True))
+                break
+            except Broken:
+                if attempt:
+                    up.unlink(missing_ok=True)
+                    raise
+                log("  the file dialog did not open; trying once more")
+                key(tab, "Escape")
+                time.sleep(2)
+        opts = """[...document.querySelectorAll('[role=option]')].map(o => {const r = o.getBoundingClientRect();
+            const im = o.querySelector('img');
+            return {t: o.innerText.replace(/\\s+/g, ' ').trim(), x: r.x + r.width / 2, y: r.y + r.height / 2,
+                    thumb: !!(im && im.complete && im.naturalWidth > 0)}})"""
+        first = wait_until(lambda: (lambda o: o[0] if o and name in o[0]["t"]
+                                    and not o[0]["t"].startswith("Uploading") else None)(tab.eval(opts) or []), 90, 1.5)
+        if not first:
+            raise Broken("The reference upload did not show in Flow's picker")
+        time.sleep(1)
+        mouse_click(tab, first["x"], first["y"])
+        add_btn = """(() => {const b = [...document.querySelectorAll('button')].find(b => b.innerText.trim() === 'Add to prompt');
+            if (!b) return null; const r = b.getBoundingClientRect(); return r.width ? {x: r.x + r.width / 2, y: r.y + r.height / 2} : null})()"""
+        end = time.time() + 30
+        while (tab.eval(INGREDIENTS) or 0) <= had and time.time() < end:
+            time.sleep(2)
+            b = tab.eval(add_btn)  # a still-processing upload opens a preview with "Add to prompt" instead
+            if b and (tab.eval(INGREDIENTS) or 0) <= had:
+                mouse_click(tab, b["x"], b["y"])
+        landed = wait_until(lambda: (tab.eval(INGREDIENTS) or 0) > had, 5, 0.5)
+        up.unlink(missing_ok=True)  # our own temporary copy; Flow keeps the upload
+        if not landed:
+            raise Broken("The reference picture did not land on the prompt")
+        if tab.eval("document.querySelectorAll('.cdk-overlay-pane [role=option]').length"):
+            key(tab, "Escape")
+        log(f"  reference added: {src.name} (in Flow as {name})")
+
+
 # ---------------------------------------------------------------- make
 def make(prompt, job, out, count=4, ratio=None, model=None, size=None, ref=None, log=print):
     tab = main_tab()
@@ -410,13 +493,10 @@ def make(prompt, job, out, count=4, ratio=None, model=None, size=None, ref=None,
         model = model or C.config().get("default_model")
         flow0, ai0 = preflight(tab)
         summary = set_image_defaults(tab, count=count, ratio=ratio, model=model, size=size)
-        before = set(tile_srcs(tab))
-        if ref:
-            click(tab, "Add ingredients to the prompt box", wait=5, need=False)
-            time.sleep(1)
-            set_files(tab, [ref])
-            time.sleep(4)
-            key(tab, "Escape")
+        refs = [r for r in (ref if isinstance(ref, (list, tuple)) else [ref]) if r]
+        if refs:
+            attach_refs(tab, refs, log)  # their upload tiles are left out of the results below
+        before = set(tile_srcs(tab, results_only=True))
         message = "Generate an image: " + prompt
         type_into_prompt(tab, message, "what do you want to create")
         t0 = time.time()
@@ -428,11 +508,21 @@ def make(prompt, job, out, count=4, ratio=None, model=None, size=None, ref=None,
             if not sent:
                 raise Broken("The prompt did not send (it is still in the box)")
             log(f"  sent; waiting for {count} image(s)")
-            new = wait_until(lambda: (lambda n: n if len(n) >= count and not busy(tab) else None)(
-                [s for s in tile_srcs(tab) if s not in before]), C.config()["wait_max"], 4, tab)
+            # Flow can return fewer pictures than asked (an edit of a reference picture gives one): finish when it
+            # has stopped working and no new picture has come for 20 s, instead of waiting out wait_max
+            seen = {"n": -1, "since": time.time()}
+
+            def arrived():
+                n = [s for s in tile_srcs(tab, results_only=True) if s not in before]
+                if len(n) != seen["n"]:
+                    seen["n"], seen["since"] = len(n), time.time()
+                if n and not busy(tab) and (len(n) >= count or time.time() - seen["since"] >= 20):
+                    return n
+                return None
+            new = wait_until(arrived, C.config()["wait_max"], 4, tab)
             took = round(time.time() - t0)
             if not new:
-                got = [s for s in tile_srcs(tab) if s not in before]
+                got = [s for s in tile_srcs(tab, results_only=True) if s not in before]
                 if not got:
                     raise Broken("No images came back. Flow's agent said: " + last_agent_reply(tab, message))
                 new = got
@@ -444,7 +534,7 @@ def make(prompt, job, out, count=4, ratio=None, model=None, size=None, ref=None,
                 time.sleep(1.5)
             used, flow1 = settle_credits(tab, job, flow0, ai0, f"make x{len(saved)}: {prompt[:60]}")
             settled = True
-            meta = dict(model=model or "flow default", count=count, ratio=ratio, size=size, ref=Path(ref).name if ref else None,
+            meta = dict(model=model or "flow default", count=count, ratio=ratio, size=size, ref=[Path(r).name for r in refs] or None,
                         seconds=took, credits_used_whole_request=used, flow_credits_left=flow1,
                         agent_reply=reply, project=project, settings_seen=summary)
             paths = [save_file(f, out, job, prompt, meta) for f in saved]
@@ -649,8 +739,10 @@ def upscale_offer(job):
         try:
             lastf = C.cpath("state_dir") / "last-made.json"
             made = _read_json(lastf).get(job, [])
-            for src in ([x for x in made if x in srcs] + srcs)[:15]:  # uploads download straight away; look for a picture Flow made (it has a size menu)
-                pos = tab.eval("""(() => {const i = [...document.querySelectorAll('img')].find(i => i.src === %s);
+            made = [x.split("=")[0] for x in made]
+            srcs = tile_srcs(tab, results_only=True) or srcs  # a picture Flow made has a size menu; uploads do not
+            for src in ([x for x in made if x in srcs] + srcs)[:15]:
+                pos = tab.eval("""(() => {const i = [...document.querySelectorAll('img')].find(i => i.src.split('=')[0] === %s);
                     if (!i) return null; i.scrollIntoView({block: 'center'}); const r = i.getBoundingClientRect();
                     return {x: r.x + r.width/2, y: r.y + r.height/2}})()""" % json.dumps(src))
                 if not pos:

@@ -9,8 +9,8 @@ from . import page as P
 USAGE = """flowbench open                         open the separate Chrome window on Flow (sign in there yourself)
 flowbench status                       window up? signed in? credits left?
 flowbench credits                      credits used today against your daily cap
-flowbench make "<prompt>" --job NAME [--count 1-4] [--ratio 16:9] [--model nb3|nb2.1|nb2lite] [--size 1k|2k] [--ref image] [--out folder]
-flowbench batch <prompts.txt> --job NAME [--out folder]     one prompt a line; options before a |:  count=2 ratio=1:1 | a paper boat
+flowbench make "<prompt>" --job NAME [--count 1-4] [--ratio 16:9] [--model nb3|nb2.1|nb2lite] [--size 1k|2k] [--ref a.png[,b.png]] [--out folder]
+flowbench batch <prompts.txt> --job NAME [--out folder]     one prompt a line; options before a |:  count=2 ratio=1:1 model=nb3 size=1k ref=a.png,b.png | a paper boat
 flowbench layers <image> --job NAME [--out folder]          split a picture into see-through layers (Flow's Image Extract)
 flowbench svg <image> --job NAME [--out folder]             turn a flat graphic into an SVG (Flow's SVG Editor)
 flowbench upscale <image> --job NAME                        says whether your plan offers 4K/8K downloads
@@ -134,6 +134,10 @@ def cmd_make(args):
     except ValueError:
         raise BadInput("--count must be a number from 1 to 4")
     ratio, model, size, ref = opt(args, "--ratio"), opt(args, "--model"), opt(args, "--size"), opt(args, "--ref")
+    ref = [r for r in (ref or "").split(",") if r]
+    for r in ref:
+        if not Path(r).is_file():
+            raise BadInput(f"no reference picture at {r}")
     if not args:
         print('Say what to make: flowbench make "<prompt>" --job NAME')
         return 2
@@ -158,7 +162,8 @@ def cmd_batch(args):
         if not guard():
             return 3
         print(f"[{n}/{len(items)}] {it['prompt'][:70]}")
-        run_make(it["prompt"], job, out, it["count"] or 1, it["ratio"], None, None, None)
+        refs = [r if Path(r).is_absolute() else str(Path(args[0]).resolve().parent / r) for r in it["ref"]]
+        run_make(it["prompt"], job, out, it["count"] or 1, it["ratio"], it["model"], it["size"], refs)
         if n < len(items):
             pause = C.human_pause()
             print(f"  pause {pause:.0f} s")
