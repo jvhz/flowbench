@@ -1,0 +1,12 @@
+# never in the repo: the browser profile, results, logs, local settings
+chrome-profile/
+*-profile/
+flowbench-out/
+logs/
+state/
+*.log
+config.json
+.incoming/
+__pycache__/
+*.pyc
+.DS_Store

@@ -1,0 +1,14 @@
+{
+  "port": 9333,
+  "profile_dir": "~/.flowbench/chrome-profile",
+  "state_dir": "~/.flowbench",
+  "credit_log": "~/.flowbench/logs/flow-credits.log",
+  "out_dir": "./flowbench-out",
+  "daily_cap": 100,
+  "pace_min": 8,
+  "pace_max": 20,
+  "wait_max": 300,
+  "default_ratio": "16:9",
+  "default_model": "nb3",
+  "notify_cmd": ""
+}
